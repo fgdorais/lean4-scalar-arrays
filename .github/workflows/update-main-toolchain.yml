@@ -23,7 +23,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Gather revisions and update toolchain
+      - name: Gather revisions
         id: toolchain
         env:
           GH_TOKEN: ${{ github.token }}
@@ -38,17 +38,30 @@ jobs:
           fi
           REQUESTED_TOOLCHAIN="leanprover/lean4:${TAG}"
 
-          if [ "$CURRENT_TOOLCHAIN" = "$REQUESTED_TOOLCHAIN" ]; then
+          # Dependencies whose tracked branch has moved past the pinned revision.
+          STALE=$(git show origin/main:lake-manifest.json | jq -r \
+            '.packages[] | select(.type == "git") | "\(.url) \(.inputRev) \(.rev)"' |
+            while read -r URL REF REV; do
+              TIP=$(git ls-remote "$URL" "refs/heads/$REF" | head -n 1 | cut -f1)
+              if [ -n "$TIP" ] && [ "$TIP" != "$REV" ]; then echo "$URL"; fi
+            done)
+
+          if [ "$CURRENT_TOOLCHAIN" != "$REQUESTED_TOOLCHAIN" ]; then
+            echo "requested_toolchain=$REQUESTED_TOOLCHAIN" >> "$GITHUB_OUTPUT"
+            TITLE="chore: update toolchain to ${REQUESTED_TOOLCHAIN#leanprover/lean4:}"
+            echo "title=$TITLE" >> "$GITHUB_OUTPUT"
+            echo "toolchain_changed=true" >> "$GITHUB_OUTPUT"
+          elif [ -n "$STALE" ]; then
+            echo "Stale dependencies:"; echo "$STALE"
+            echo "title=chore: update dependencies" >> "$GITHUB_OUTPUT"
+          else
             echo "updated=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-
-          echo "requested_toolchain=$REQUESTED_TOOLCHAIN" >> "$GITHUB_OUTPUT"
-          echo "toolchain_rev=${REQUESTED_TOOLCHAIN#leanprover/lean4:}" >> "$GITHUB_OUTPUT"
           echo "updated=true" >> "$GITHUB_OUTPUT"
 
       - name: Merge nightly-testing
-        if: steps.toolchain.outputs.updated == 'true'
+        if: steps.toolchain.outputs.toolchain_changed == 'true'
         env:
           REQUESTED_TOOLCHAIN: ${{ steps.toolchain.outputs.requested_toolchain }}
         run: |
@@ -78,11 +91,11 @@ jobs:
         uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8
         with:
           token: ${{ secrets.BATTERIES_CELL_TOKEN }}
-          commit-message: "chore: update toolchain to ${{ steps.toolchain.outputs.toolchain_rev }}"
+          commit-message: ${{ steps.toolchain.outputs.title }}
           branch: update-main-toolchain
           base: main
           delete-branch: true
-          title: "chore: update toolchain to ${{ steps.toolchain.outputs.toolchain_rev }}"
+          title: ${{ steps.toolchain.outputs.title }}
 
       # Squash-merges the pull request once the checks that the `main` ruleset requires pass. With
       # the token, so that the merge runs the CD pipeline. Only warns if auto-merge can't be turned
