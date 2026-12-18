@@ -30,14 +30,36 @@ jobs:
         run: |
           CURRENT_TOOLCHAIN=$(git show origin/main:lean-toolchain | tr -d '\n')
 
-          # The newest release of Lean, including release candidates.
-          TAG=$(gh api "repos/leanprover/lean4/releases?per_page=1" --jq '.[0].tag_name')
-          if [[ "$TAG" != v[0-9]* ]]; then
-            echo "::error::Unexpected Lean release: ${TAG}"
-            exit 1
-          fi
-          REQUESTED_TOOLCHAIN="leanprover/lean4:${TAG}"
-
+          # The highest Lean release, including release candidates. Releases are listed newest
+          # first, which is not version order: Lean publishes `vX.Y.0` and `vX.(Y+1).0-rc1`
+          # together, and patch releases of older versions come later. So compare versions as the
+          # Lean release scripts do (`vX.Y.Z-rcN` < `vX.Y.Z`), and never move to an older one.
+          gh api "repos/leanprover/lean4/releases?per_page=100" --jq '.[].tag_name' \
+            > "$RUNNER_TEMP/tags.txt"
+          TAG=$(python3 - "${CURRENT_TOOLCHAIN#leanprover/lean4:}" "$RUNNER_TEMP/tags.txt" <<'PY'
+          import re, sys
+          def key(tag):
+              m = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)(-rc(\d+))?", tag)
+              if m is None:
+                  return None
+              major, minor, patch = (int(m.group(i)) for i in (1, 2, 3))
+              rc = m.group(5)
+              return (major, minor, patch, rc is None, int(rc or 0))
+          current = key(sys.argv[1])
+          if current is None:
+              sys.exit(f"::error::Current toolchain is not a Lean release: {sys.argv[1]}")
+          with open(sys.argv[2]) as f:
+              tags = [t for t in f.read().split() if key(t) is not None]
+          if not tags:
+              sys.exit("::error::No Lean release found.")
+          newest = max(tags, key=key)
+          if key(newest) > current:
+              print(newest)
+          elif key(newest) < current:
+              print(f"::warning::Newest Lean release {newest} is older than {sys.argv[1]}.",
+                    file=sys.stderr)
+          PY
+          )
           # Dependencies whose tracked branch has moved past the pinned revision.
           STALE=$(git show origin/main:lake-manifest.json | jq -r \
             '.packages[] | select(.type == "git") | "\(.url) \(.inputRev) \(.rev)"' |
@@ -46,10 +68,9 @@ jobs:
               if [ -n "$TIP" ] && [ "$TIP" != "$REV" ]; then echo "$URL"; fi
             done)
 
-          if [ "$CURRENT_TOOLCHAIN" != "$REQUESTED_TOOLCHAIN" ]; then
-            echo "requested_toolchain=$REQUESTED_TOOLCHAIN" >> "$GITHUB_OUTPUT"
-            TITLE="chore: update toolchain to ${REQUESTED_TOOLCHAIN#leanprover/lean4:}"
-            echo "title=$TITLE" >> "$GITHUB_OUTPUT"
+          if [ -n "$TAG" ]; then
+            echo "requested_toolchain=leanprover/lean4:${TAG}" >> "$GITHUB_OUTPUT"
+            echo "title=chore: update toolchain to ${TAG}" >> "$GITHUB_OUTPUT"
             echo "toolchain_changed=true" >> "$GITHUB_OUTPUT"
           elif [ -n "$STALE" ]; then
             echo "Stale dependencies:"; echo "$STALE"
