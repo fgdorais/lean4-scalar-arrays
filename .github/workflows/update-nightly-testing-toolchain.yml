@@ -55,14 +55,26 @@ jobs:
                     file=sys.stderr)
           PY
           )
-          if [ -z "$TAG" ]; then
+          # Dependencies whose tracked branch has moved past the pinned revision.
+          STALE=$(jq -r \
+            '.packages[] | select(.type == "git") | "\(.url) \(.inputRev) \(.rev)"' \
+            lake-manifest.json |
+            while read -r URL REF REV; do
+              TIP=$(git ls-remote "$URL" "refs/heads/$REF" | head -n 1 | cut -f1)
+              if [ -n "$TIP" ] && [ "$TIP" != "$REV" ]; then echo "$URL"; fi
+            done)
+
+          if [ -n "$TAG" ]; then
+            echo "leanprover/lean4:${TAG}" > lean-toolchain
+            TITLE="chore: update toolchain to ${TAG}"
+          elif [ -n "$STALE" ]; then
+            echo "Stale dependencies:"; echo "$STALE"
+            TITLE="chore: update dependencies"
+          else
             echo "updated=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          REQUESTED_TOOLCHAIN="leanprover/lean4:${TAG}"
-
-          echo "$REQUESTED_TOOLCHAIN" > lean-toolchain
-          echo "toolchain_rev=${REQUESTED_TOOLCHAIN#leanprover/lean4:}" >> "$GITHUB_OUTPUT"
+          echo "title=$TITLE" >> "$GITHUB_OUTPUT"
           echo "updated=true" >> "$GITHUB_OUTPUT"
 
       - name: Install Lean
@@ -80,13 +92,17 @@ jobs:
         if: steps.toolchain.outputs.updated == 'true'
         # Pushed with the token, so that the push runs the CD pipeline on nightly-testing.
         env:
-          TOOLCHAIN_REV: ${{ steps.toolchain.outputs.toolchain_rev }}
+          TITLE: ${{ steps.toolchain.outputs.title }}
           TOKEN: ${{ secrets.BATTERIES_CELL_TOKEN }}
         run: |
           git config user.name "${{ github.actor }}"
           git config user.email \
             "${{ github.actor_id }}+${{ github.actor }}@users.noreply.github.com"
           git add lean-toolchain lake-manifest.json
-          git commit -m "chore: update toolchain to ${TOOLCHAIN_REV}"
+          if git diff --cached --quiet; then
+            echo "Nothing to update."
+            exit 0
+          fi
+          git commit -m "$TITLE"
           git push "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" \
             HEAD:nightly-testing
