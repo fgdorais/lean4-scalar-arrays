@@ -261,9 +261,9 @@ public instance : Std.Iterator UInt16Array.SliceIterator Id UInt16 where
 
 private def SliceIterator.finitenessRelation :
     Std.Iterators.FinitenessRelation UInt16Array.SliceIterator Id where
-  Rel := InvImage WellFoundedRelation.rel
+  Rel := InvImage WellFoundedRelation.Rel
     (fun it => it.internalState.xs.stop - it.internalState.xs.start)
-  wf := InvImage.wf _ WellFoundedRelation.wf
+  wellFounded := WellFounded.invImage _ WellFoundedRelation.wellFounded
   subrelation {it it'} h := by
     rcases it with ⟨⟨⟨⟨array, start, stop, h₁, h₂⟩⟩⟩⟩
     obtain ⟨step, h, h'⟩ := h
@@ -273,7 +273,7 @@ private def SliceIterator.finitenessRelation :
     next hs =>
       simp only [Std.IterStep.successor, Option.some.injEq] at h
       subst h
-      simp only [InvImage, WellFoundedRelation.rel, sizeOf_nat, Slice.start, Slice.stop] at hs ⊢
+      simp only [InvImage, WellFoundedRelation.Rel, sizeOf_nat, Slice.start, Slice.stop] at hs ⊢
       lia
     next =>
       simp [Std.IterStep.successor] at h
