@@ -14,3 +14,42 @@ permissions:
 jobs:
   run-ci:
     uses: ./.github/workflows/build.yml
+
+  # Fails a pull request that would move the toolchain below the one its base branch has now.
+  # Releases compare as versions, the way Lean's release scripts do (v4.37.1 < v4.38.0-rc1 <
+  # v4.38.0), and nightlies by date. A switch between a release and a nightly is not checked.
+  toolchain-order:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - name: Compare with the base branch
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          # The base branch as it is now, not when the pull request was opened.
+          git fetch --depth=1 origin "refs/heads/${BASE_REF}"
+          BASE_TOOLCHAIN=$(git show FETCH_HEAD:lean-toolchain | tr -d '\n')
+          HEAD_TOOLCHAIN=$(tr -d '\n' < lean-toolchain)
+          if [ "$BASE_TOOLCHAIN" = "$HEAD_TOOLCHAIN" ]; then
+            exit 0
+          fi
+          RELEASE='^leanprover/lean4:v[0-9]+\.[0-9]+\.[0-9]+(-rc[0-9]+)?$'
+          NIGHTLY='^leanprover/lean4:nightly-[0-9]{4}-[0-9]{2}-[0-9]{2}(-rev[0-9]+)?$'
+          if ! { [[ "$BASE_TOOLCHAIN" =~ $RELEASE && "$HEAD_TOOLCHAIN" =~ $RELEASE ]] ||
+                 [[ "$BASE_TOOLCHAIN" =~ $NIGHTLY && "$HEAD_TOOLCHAIN" =~ $NIGHTLY ]]; }; then
+            echo "::warning::Can't compare ${BASE_TOOLCHAIN} with ${HEAD_TOOLCHAIN}"
+            exit 0
+          fi
+          # In version order, `~` sorts before anything, so v4.38.0~rc1 < v4.38.0.
+          HIGHEST=$(printf '%s\n' "${BASE_TOOLCHAIN/-rc/~rc}" "${HEAD_TOOLCHAIN/-rc/~rc}" |
+            sort -V | tail -n 1)
+          if [ "$HIGHEST" != "${HEAD_TOOLCHAIN/-rc/~rc}" ]; then
+            echo "::error::This moves the toolchain down from ${BASE_TOOLCHAIN}" \
+              "to ${HEAD_TOOLCHAIN}"
+            exit 1
+          fi
