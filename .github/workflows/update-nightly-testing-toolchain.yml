@@ -24,15 +24,18 @@ jobs:
 
       - name: Gather revisions and update toolchain
         id: toolchain
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           CURRENT_TOOLCHAIN=$(tr -d '\n' < lean-toolchain)
 
-          # The newest Lean nightly, by date rather than by listing order, and never older than the
-          # current toolchain.
-          gh api "repos/leanprover/lean4-nightly/releases?per_page=100" --jq '.[].tag_name' \
-            > "$RUNNER_TEMP/tags.txt"
+          # As a half-cell, scalar-arrays follows the toolchain of the `green` branch of
+          # leanprover/downstream-lean4, like every Batteries cell: the latest nightly on which
+          # Batteries builds. A newer nightly could bring names that cells requiring scalar-arrays
+          # don't have yet. Nightlies compare by date, and the toolchain never moves down.
+          GREEN_REV=$(git ls-remote --exit-code \
+            https://github.com/leanprover/downstream-lean4.git refs/heads/green | cut -f1)
+          RAW=https://raw.githubusercontent.com/leanprover/downstream-lean4
+          curl --fail --silent --show-error --location "${RAW}/${GREEN_REV}/lean-toolchain" |
+            sed 's|^leanprover/lean4:||' > "$RUNNER_TEMP/tags.txt"
           TAG=$(python3 - "${CURRENT_TOOLCHAIN#leanprover/lean4:}" "$RUNNER_TEMP/tags.txt" <<'PY'
           import re, sys
           def key(tag):
@@ -46,13 +49,13 @@ jobs:
           with open(sys.argv[2]) as f:
               tags = [t for t in f.read().split() if key(t) is not None]
           if not tags:
-              sys.exit("::error::No Lean nightly found.")
+              sys.exit("::error::downstream-lean4 `green` is not on a Lean nightly.")
           newest = max(tags, key=key)
           if key(newest) > current:
               print(newest)
           elif key(newest) < current:
-              print(f"::warning::Newest Lean nightly {newest} is older than {sys.argv[1]}.",
-                    file=sys.stderr)
+              print(f"::warning::downstream-lean4 `green` is on {newest},"
+                    f" older than {sys.argv[1]}.", file=sys.stderr)
           PY
           )
           # Dependencies whose tracked branch has moved past the pinned revision.
