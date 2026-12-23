@@ -30,9 +30,13 @@ in-place updates, and have a simple `Array`-based model for proofs.
 
 ## Installation
 
-The library depends only on Lean itself. The `main` branch follows the newest Lean release,
-including release candidates, and the `nightly-testing` branch follows the newest Lean nightly.
-Add it to your `lakefile.toml` with `main` for the latest changes, or a release tag `vX.Y.Z`:
+The library depends only on Lean itself. It is a half-cell of the [Batteries Cell
+Network](https://github.com/leanprover-community/batteries-cell-template#half-cells): it doesn't
+require Batteries, but it stays on the same toolchains as Batteries and its cells, so that it can
+always be used together with them. The `main` branch follows the toolchain of Batteries `main`,
+and the `nightly-testing` branch follows the Lean nightly of the `green` branch of
+[leanprover/downstream-lean4](https://github.com/leanprover/downstream-lean4), the latest nightly
+on which Batteries builds. Add it to your `lakefile.toml` with `main` for the latest changes, or a release tag `vX.Y.Z`:
 
 ```toml
 [[require]]
