@@ -104,3 +104,103 @@ jobs:
           git commit --allow-empty -m "chore: merge main into nightly-testing"
           git push "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" \
             HEAD:nightly-testing
+
+  # Publishes what the half-cell provides, for batteries-cell-monitor: `<branch>.json` and
+  # `<branch>.decls.txt` on the orphan branch `cell-info`. A failure here leaves the previous
+  # cell-info in place, which the monitor reports as out of date.
+  publish-cell-info:
+    needs: run-cd
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Build
+        uses: leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee # v1.7.1
+        with:
+          auto-config: false
+          build: true
+
+      - name: Gather cell info
+        env:
+          BRANCH: ${{ github.ref_name }}
+          RUN_URL: >-
+            ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          OUT="$RUNNER_TEMP/cell-info"
+          mkdir -p "$OUT"
+          # The cell's own modules are the ones built into its own build directory.
+          (cd .lake/build/lib/lean && find . -name '*.olean') |
+            sed 's|^\./||; s|\.olean$||; s|/|.|g' | sort > "$RUNNER_TEMP/modules.txt"
+          xargs lake env lean --run .github/cell_info.lean < "$RUNNER_TEMP/modules.txt" \
+            > "$OUT/$BRANCH.decls.txt"
+          python3 - "$RUNNER_TEMP/modules.txt" "$OUT" <<'PY'
+          import datetime, hashlib, json, os, sys
+          env = os.environ
+          branch = env["BRANCH"]
+          with open(sys.argv[1]) as f:
+              modules = f.read().split()
+          decls_file = f"{branch}.decls.txt"
+          with open(os.path.join(sys.argv[2], decls_file), "rb") as f:
+              decls = f.read()
+          with open("lake-manifest.json") as f:
+              manifest = json.load(f)
+          with open("lean-toolchain") as f:
+              toolchain = f.read().strip()
+          keys = ("name", "url", "rev", "inputRev", "subDir")
+          info = {
+              "schema": 1,
+              "repo": env["GITHUB_REPOSITORY"],
+              "branch": branch,
+              "sha": env["GITHUB_SHA"],
+              "run": env["RUN_URL"],
+              "time": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+              "toolchain": toolchain,
+              "packages": [{k: p.get(k) for k in keys} for p in manifest["packages"]],
+              "modules": modules,
+              "declarations": {
+                  "count": len(decls.split()),
+                  "sha256": hashlib.sha256(decls).hexdigest(),
+                  "file": decls_file,
+              },
+          }
+          with open(os.path.join(sys.argv[2], f"{branch}.json"), "w") as f:
+              json.dump(info, f, indent=1)
+              f.write("\n")
+          PY
+
+      # Pushed with the token, since the workflow's own token can only read.
+      - name: Push to cell-info
+        env:
+          BRANCH: ${{ github.ref_name }}
+          TOKEN: ${{ secrets.BATTERIES_CELL_TOKEN }}
+        run: |
+          REMOTE="https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git config --global user.name "${{ github.actor }}"
+          git config --global user.email \
+            "${{ github.actor_id }}+${{ github.actor }}@users.noreply.github.com"
+          WORK="$RUNNER_TEMP/cell-info-branch"
+          for attempt in 1 2 3; do
+            rm -rf "$WORK"; git worktree prune
+            if git fetch --depth=1 "$REMOTE" cell-info; then
+              git worktree add --detach "$WORK" FETCH_HEAD
+            else
+              git worktree add --orphan -b cell-info "$WORK"
+            fi
+            cp "$RUNNER_TEMP/cell-info/$BRANCH.json" "$RUNNER_TEMP/cell-info/$BRANCH.decls.txt" \
+              "$WORK/"
+            cd "$WORK"
+            git add -A
+            if git diff --cached --quiet; then
+              echo "No change."
+              exit 0
+            fi
+            git commit -m "chore: cell info for $BRANCH at ${GITHUB_SHA::7}"
+            if git push "$REMOTE" HEAD:refs/heads/cell-info; then exit 0; fi
+            cd "$GITHUB_WORKSPACE"
+            sleep $((attempt * 10))
+          done
+          exit 1

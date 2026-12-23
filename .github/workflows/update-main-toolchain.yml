@@ -25,17 +25,18 @@ jobs:
 
       - name: Gather revisions
         id: toolchain
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           CURRENT_TOOLCHAIN=$(git show origin/main:lean-toolchain | tr -d '\n')
 
-          # The highest Lean release, including release candidates. Releases are listed newest
-          # first, which is not version order: Lean publishes `vX.Y.0` and `vX.(Y+1).0-rc1`
-          # together, and patch releases of older versions come later. So compare versions as the
-          # Lean release scripts do (`vX.Y.Z-rcN` < `vX.Y.Z`), and never move to an older one.
-          gh api "repos/leanprover/lean4/releases?per_page=100" --jq '.[].tag_name' \
-            > "$RUNNER_TEMP/tags.txt"
+          # As a half-cell, scalar-arrays follows the toolchain of Batteries `main`, like every
+          # Batteries cell, so that cells requiring it together with Batteries can always build.
+          # Releases compare as the Lean release scripts do (`vX.Y.Z-rcN` < `vX.Y.Z`), and the
+          # toolchain never moves down.
+          BATTERIES_REV=$(git ls-remote --exit-code \
+            https://github.com/leanprover-community/batteries.git refs/heads/main | cut -f1)
+          RAW=https://raw.githubusercontent.com/leanprover-community/batteries
+          curl --fail --silent --show-error --location "${RAW}/${BATTERIES_REV}/lean-toolchain" |
+            sed 's|^leanprover/lean4:||' > "$RUNNER_TEMP/tags.txt"
           TAG=$(python3 - "${CURRENT_TOOLCHAIN#leanprover/lean4:}" "$RUNNER_TEMP/tags.txt" <<'PY'
           import re, sys
           def key(tag):
@@ -51,12 +52,12 @@ jobs:
           with open(sys.argv[2]) as f:
               tags = [t for t in f.read().split() if key(t) is not None]
           if not tags:
-              sys.exit("::error::No Lean release found.")
+              sys.exit("::error::Batteries `main` is not on a Lean release.")
           newest = max(tags, key=key)
           if key(newest) > current:
               print(newest)
           elif key(newest) < current:
-              print(f"::warning::Newest Lean release {newest} is older than {sys.argv[1]}.",
+              print(f"::warning::Batteries `main` is on {newest}, older than {sys.argv[1]}.",
                     file=sys.stderr)
           PY
           )
