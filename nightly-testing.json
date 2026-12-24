@@ -2,9 +2,9 @@
  "schema": 1,
  "repo": "fgdorais/lean4-scalar-arrays",
  "branch": "nightly-testing",
- "sha": "ae277cee4d37f2339d715c29f3b8e845aa955e16",
- "run": "https://github.com/fgdorais/lean4-scalar-arrays/actions/runs/51522345814",
- "time": "2026-12-24T06:00:54+00:00",
+ "sha": "b94194ba56395d7465a1b5adcd349da959192e5c",
+ "run": "https://github.com/fgdorais/lean4-scalar-arrays/actions/runs/51614000013",
+ "time": "2026-12-24T15:25:37+00:00",
  "toolchain": "leanprover/lean4:nightly-2026-12-22",
  "packages": [],
  "modules": [
