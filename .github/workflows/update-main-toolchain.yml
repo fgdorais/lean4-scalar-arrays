@@ -3,7 +3,7 @@ name: Update Main Toolchain
 on:
   workflow_dispatch:
   schedule:
-    - cron: "30 4 * * *"
+    - cron: "30 */2 * * *"
 
 concurrency:
   group: update-main-toolchain
@@ -11,6 +11,7 @@ concurrency:
 
 permissions:
   contents: read
+  pull-requests: read
 
 jobs:
   update-main-toolchain:
@@ -23,8 +24,79 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      # Wait for the cells that this cell requires: each must have built the tip of its branch,
+      # through its CD pipeline, and must not be behind the toolchain of Batteries `main`. Until
+      # then this run does nothing, and the next scheduled run tries again.
+      - name: Wait for required cells
+        id: deps
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          BATTERIES_REV=$(git ls-remote --exit-code \
+            https://github.com/leanprover-community/batteries.git refs/heads/main | cut -f1)
+          TARGET=$(curl --fail --silent --show-error --location \
+            "https://raw.githubusercontent.com/leanprover-community/batteries/${BATTERIES_REV}/lean-toolchain" |
+            tr -d '\n')
+
+          # older A B: A comes before B, both being releases or both nightlies. Releases compare
+          # as versions (v4.37.1 < v4.38.0-rc1 < v4.38.0), nightlies by date.
+          older() {
+            local RELEASE='^leanprover/lean4:v[0-9]+\.[0-9]+\.[0-9]+(-rc[0-9]+)?$'
+            local NIGHTLY='^leanprover/lean4:nightly-[0-9]{4}-[0-9]{2}-[0-9]{2}(-rev[0-9]+)?$'
+            [ "$1" != "$2" ] || return 1
+            { [[ "$1" =~ $RELEASE && "$2" =~ $RELEASE ]] ||
+              [[ "$1" =~ $NIGHTLY && "$2" =~ $NIGHTLY ]]; } || return 1
+            [ "$(printf '%s\n' "${1/-rc/~rc}" "${2/-rc/~rc}" | sort -V | tail -n 1)" = "${2/-rc/~rc}" ]
+          }
+
+          # A required cell is one whose repository publishes `cell-info` for the branch that is
+          # required. Pins to a tag or a commit are left alone.
+          READY=true
+          while read -r URL REF; do
+            REPO=${URL#https://github.com/}
+            REPO=${REPO%.git}
+            if [ "$REPO" = "$URL" ]; then continue; fi
+            TIP=$(git ls-remote "$URL" "refs/heads/$REF" | head -n 1 | cut -f1)
+            if [ -z "$TIP" ]; then continue; fi
+            STATUS=$(curl --silent --show-error --location --output "$RUNNER_TEMP/cell-info.json" \
+              --write-out '%{http_code}' \
+              "https://raw.githubusercontent.com/${REPO}/cell-info/${REF}.json")
+            if [ "$STATUS" = 404 ]; then continue; fi
+            if [ "$STATUS" != 200 ]; then
+              echo "::error::Could not read the cell info of ${REPO} ${REF} (HTTP ${STATUS})"
+              exit 1
+            fi
+            SHA=$(jq -r .sha "$RUNNER_TEMP/cell-info.json")
+            TOOLCHAIN=$(jq -r .toolchain "$RUNNER_TEMP/cell-info.json")
+            if [ "$SHA" != "$TIP" ]; then
+              echo "::notice::Waiting for ${REPO} to build ${REF} at ${TIP::7}"
+              READY=false
+            elif older "$TOOLCHAIN" "$TARGET"; then
+              echo "::notice::Waiting for ${REPO} ${REF} to move from ${TOOLCHAIN} to ${TARGET}"
+              READY=false
+            fi
+          done < <(jq -r '.packages[] | select(.type == "git") | "\(.url) \(.inputRev)"' \
+            lake-manifest.json)
+
+          # Leave an open update pull request alone once someone has pushed to it, so that a fix
+          # isn't overwritten.
+          PR_HEAD=$(gh api "repos/${GITHUB_REPOSITORY}/pulls?state=open&base=main&head=${GITHUB_REPOSITORY_OWNER}:update-main-toolchain" \
+            --jq '.[0].head.sha // empty')
+          if [ -n "$PR_HEAD" ]; then
+            SUBJECT=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${PR_HEAD}" --jq .commit.message |
+              head -n 1)
+            case "$SUBJECT" in
+              "chore: update toolchain to "* | "chore: update dependencies") ;;
+              *)
+                echo "::notice::The update pull request has other commits; finish it by hand"
+                READY=false ;;
+            esac
+          fi
+          echo "ready=$READY" >> "$GITHUB_OUTPUT"
+
       - name: Gather revisions
         id: toolchain
+        if: steps.deps.outputs.ready == 'true'
         run: |
           CURRENT_TOOLCHAIN=$(git show origin/main:lean-toolchain | tr -d '\n')
 
