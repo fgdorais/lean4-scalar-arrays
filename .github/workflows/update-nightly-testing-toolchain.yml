@@ -54,8 +54,16 @@ jobs:
             if [ "$REPO" = "$URL" ]; then continue; fi
             TIP=$(git ls-remote "$URL" "refs/heads/$REF" | head -n 1 | cut -f1)
             if [ -z "$TIP" ]; then continue; fi
-            STATUS=$(curl --silent --show-error --location --output "$RUNNER_TEMP/cell-info.json" \
-              --write-out '%{http_code}' \
+            # Only cells have a `cell-info` branch.
+            CODE=0
+            git ls-remote --exit-code "$URL" refs/heads/cell-info > /dev/null || CODE=$?
+            if [ "$CODE" = 2 ]; then continue; fi
+            if [ "$CODE" != 0 ]; then
+              echo "::error::Could not reach ${URL}"
+              exit 1
+            fi
+            STATUS=$(curl --silent --show-error --location --retry 5 --retry-delay 10 \
+              --output "$RUNNER_TEMP/cell-info.json" --write-out '%{http_code}' \
               "https://raw.githubusercontent.com/${REPO}/cell-info/${REF}.json")
             if [ "$STATUS" = 404 ]; then continue; fi
             if [ "$STATUS" != 200 ]; then
