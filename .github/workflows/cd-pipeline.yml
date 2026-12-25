@@ -91,7 +91,30 @@ jobs:
       - name: Update manifest
         if: steps.merge.outputs.lakefile_changed == 'true'
         run: |
+          cp lake-manifest.json "$RUNNER_TEMP/nightly-manifest.json"
           lake update --keep-toolchain
+          # `lake update` moves every dependency to the tip of its branch, but the lakefile change
+          # may not touch them: Batteries on `green` can then need a newer toolchain than the one
+          # kept here. Put back the revision of each dependency whose source is unchanged, so that
+          # only the ones the change added or moved are updated; the toolchain update moves the rest.
+          python3 - "$RUNNER_TEMP/nightly-manifest.json" lake-manifest.json <<'PY'
+          import json, re, sys
+          KEYS = ("type", "url", "inputRev", "subDir", "scope")
+          with open(sys.argv[1]) as f:
+              old = {p["name"]: p for p in json.load(f)["packages"]}
+          with open(sys.argv[2]) as f:
+              text = f.read()
+          for p in json.loads(text)["packages"]:
+              o = old.get(p["name"])
+              if o is None or o["rev"] == p["rev"] or any(o.get(k) != p.get(k) for k in KEYS):
+                  continue
+              # Lake writes each package's "rev" before its "name": change the last "rev" before it.
+              at = text.index('"name": %s' % json.dumps(p["name"], ensure_ascii=False))
+              rev = list(re.finditer(r'"rev": "[0-9a-f]+"', text[:at]))[-1]
+              text = text[:rev.start()] + '"rev": "%s"' % o["rev"] + text[rev.end():]
+          with open(sys.argv[2], "w") as f:
+              f.write(text)
+          PY
           git add lake-manifest.json
 
       # Pushed with the token, so that the push runs the CD pipeline on nightly-testing. Committed even
